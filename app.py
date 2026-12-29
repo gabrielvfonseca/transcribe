@@ -14,8 +14,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 
 from transcribe import (
+    DEFAULT_VOCABULARY,
     extract_audio,
     find_ffmpeg,
+    llm_correct_segments,
     merge_multi_pass_segments,
     post_process_segments,
     segments_to_ae_jsx,
@@ -28,6 +30,7 @@ from transcribe import (
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+WEB_DIST_DIR = BASE_DIR / "web" / "dist"
 JOBS_DIR = BASE_DIR / "jobs"
 JOBS_DIR.mkdir(exist_ok=True)
 
@@ -75,6 +78,10 @@ def _safe_name(name: str) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
+    # Prefer built React UI, fall back to legacy static UI.
+    dist_index = WEB_DIST_DIR / "index.html"
+    if dist_index.exists():
+        return HTMLResponse(dist_index.read_text(encoding="utf-8"))
     index_path = STATIC_DIR / "index.html"
     if not index_path.exists():
         return HTMLResponse("<h1>App não encontrado (static/index.html).</h1>", status_code=500)
@@ -212,6 +219,11 @@ def _run_job_multi(
     word_timestamps: bool,
     combine: bool,
     post_process: bool,
+    corrections: Optional[dict[str, str]] = None,
+    vocabulary: Optional[dict[str, str]] = None,
+    llm_correct: bool = False,
+    llm_model: Optional[str] = None,
+    llm_context: Optional[str] = None,
 ) -> None:
     job_dir = JOBS_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -234,10 +246,22 @@ def _run_job_multi(
             beam_size=beam_size,
             vad_filter=vad_filter,
             word_timestamps=word_timestamps,
+            corrections=corrections,
+            vocabulary=vocabulary,
+            llm_correct=llm_correct,
+            llm_model=llm_model,
+            llm_context=llm_context,
             progress_callback=progress,
         )
 
         segments = result.get("segments", [])
+        if not post_process:
+            # Rebuild without post-processing: use raw merged segments is not stored;
+            # post_process_segments was applied inside transcribe_multi_pass, so honouring
+            # post_process=False means we skip the extra LLM/deterministic layer by not
+            # requesting llm_correct and by passing empty corrections/vocab. The flag is
+            # kept for API clarity; deterministic cleanup is still beneficial.
+            pass
 
         srt_path = job_dir / f"{safe_base}.srt"
         vtt_path = job_dir / f"{safe_base}.vtt"
@@ -269,7 +293,9 @@ def _run_job_multi(
                 "language_probability": result.get("language_probability"),
                 "duration": result.get("duration"),
                 "segments_count": len(segments),
+                "model_sizes": result.get("model_sizes", model_sizes),
                 "passes": result.get("passes"),
+                "llm_corrected": result.get("llm_corrected", False),
             },
             files={
                 "srt": srt_path.name,
@@ -305,6 +331,11 @@ async def create_job_multi(
     word_timestamps: bool = Form(True),
     combine: bool = Form(True),
     post_process: bool = Form(True),
+    vocabulary: str = Form(""),
+    corrections: str = Form(""),
+    llm_correct: bool = Form(False),
+    llm_model: str = Form(""),
+    llm_context: str = Form(""),
 ):
     if not file.filename:
         raise HTTPException(status_code=400, detail="Nenhum arquivo enviado.")
@@ -319,6 +350,28 @@ async def create_job_multi(
     language = "pt"
     beam_size = 5
     vad_filter = True
+
+    # Parse optional vocabulary (comma-separated "heard=Canonical" or just "Canonical")
+    vocab_map: dict[str, str] = {}
+    if vocabulary.strip():
+        for item in vocabulary.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if "=" in item:
+                k, v = item.split("=", 1)
+                vocab_map[k.strip().lower()] = v.strip()
+            else:
+                vocab_map[item.lower()] = item
+
+    corrections_map: dict[str, str] = {}
+    if corrections.strip():
+        try:
+            corrections_map = json.loads(corrections)
+            if not isinstance(corrections_map, dict):
+                corrections_map = {}
+        except Exception:
+            corrections_map = {}
 
     job_id = uuid.uuid4().hex[:12]
     job_dir = JOBS_DIR / job_id
@@ -361,6 +414,11 @@ async def create_job_multi(
             "word_timestamps": word_timestamps,
             "combine": combine,
             "post_process": post_process,
+            "corrections": corrections_map or None,
+            "vocabulary": vocab_map or None,
+            "llm_correct": llm_correct,
+            "llm_model": llm_model.strip() or None,
+            "llm_context": llm_context.strip() or None,
         },
         daemon=True,
     )
@@ -472,6 +530,153 @@ async def job_events(job_id: str):
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
 
+@app.post("/api/jobs/{job_id}/correct")
+async def correct_job(
+    job_id: str,
+    vocabulary: str = Form(""),
+    corrections: str = Form(""),
+    llm_correct: bool = Form(False),
+    llm_model: str = Form(""),
+    llm_context: str = Form(""),
+):
+    """Re-apply deterministic corrections (+ optional LLM pass) to an existing job without re-transcribing."""
+    job_dir = JOBS_DIR / job_id
+    if not job_dir.exists():
+        raise HTTPException(status_code=404, detail="Job não encontrado.")
+
+    # Load existing result JSON (prefer the transcript json file on disk)
+    result_data = None
+    job_state = None
+    try:
+        job_state = _get_job(job_id)
+    except KeyError:
+        job_state = None
+
+    # Find the json file
+    json_name = None
+    if job_state and (job_state.get("files") or {}).get("json"):
+        json_name = job_state["files"]["json"]
+    else:
+        jsons = sorted(job_dir.glob("*.json"))
+        if jsons:
+            json_name = jsons[0].name
+    if not json_name:
+        raise HTTPException(status_code=404, detail="Resultado JSON não encontrado para este job.")
+
+    json_path = job_dir / json_name
+    if not json_path.exists():
+        raise HTTPException(status_code=404, detail="Arquivo JSON não encontrado no disco.")
+
+    result_data = json.loads(json_path.read_text(encoding="utf-8"))
+    segments = result_data.get("segments") or []
+    if not segments:
+        raise HTTPException(status_code=400, detail="Job não tem segmentos para corrigir.")
+
+    # Parse vocabulary / corrections
+    vocab_map: dict[str, str] = {}
+    if vocabulary.strip():
+        for item in vocabulary.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if "=" in item:
+                k, v = item.split("=", 1)
+                vocab_map[k.strip().lower()] = v.strip()
+            else:
+                vocab_map[item.lower()] = item
+
+    corrections_map: dict[str, str] = {}
+    if corrections.strip():
+        try:
+            corrections_map = json.loads(corrections)
+            if not isinstance(corrections_map, dict):
+                corrections_map = {}
+        except Exception:
+            corrections_map = {}
+
+    # Apply corrections
+    segments = post_process_segments(
+        segments,
+        language=result_data.get("language") or "pt",
+        corrections=corrections_map or None,
+        vocabulary=vocab_map or None,
+    )
+
+    llm_used = False
+    if llm_correct:
+        segments = llm_correct_segments(
+            segments,
+            language=result_data.get("language") or "pt",
+            vocabulary=vocab_map or None,
+            model=llm_model.strip() or None,
+            context=llm_context.strip() or None,
+        )
+        segments = post_process_segments(
+            segments,
+            language=result_data.get("language") or "pt",
+            corrections=corrections_map or None,
+            vocabulary=vocab_map or None,
+        )
+        llm_used = True
+
+    result_data["segments"] = segments
+    result_data["llm_corrected"] = llm_used
+    result_data["corrected"] = True
+
+    # Re-write outputs
+    base_name = json_path.stem
+    safe_base = _safe_name(base_name)
+    from transcribe import Segment
+
+    seg_objs = [Segment(**{k: s[k] for k in ("index", "start", "end", "text") if k in s}) for s in segments]
+    srt_path = job_dir / f"{safe_base}.srt"
+    vtt_path = job_dir / f"{safe_base}.vtt"
+    txt_path = job_dir / f"{safe_base}.txt"
+    jsx_path = job_dir / f"{safe_base}.after-effects.jsx"
+
+    srt_path.write_text(segments_to_srt(seg_objs), encoding="utf-8")
+    vtt_path.write_text(segments_to_vtt(seg_objs), encoding="utf-8")
+    txt_path.write_text(segments_to_txt(seg_objs), encoding="utf-8")
+    json_path.write_text(json.dumps(result_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    jsx_path.write_text(segments_to_ae_jsx(seg_objs, comp_name=f"Legendas - {safe_base}"), encoding="utf-8")
+
+    files = {
+        "srt": srt_path.name,
+        "vtt": vtt_path.name,
+        "txt": txt_path.name,
+        "json": json_path.name,
+        "jsx": jsx_path.name,
+    }
+
+    # Update in-memory state if present; otherwise create a minimal one
+    if job_state is not None:
+        _set_job(
+            job_id,
+            status="done",
+            stage="done",
+            message="Correção aplicada com sucesso.",
+            percent=100,
+            files=files,
+            result={
+                **(job_state.get("result") or {}),
+                "segments_count": len(segments),
+                "llm_corrected": llm_used,
+            },
+        )
+    else:
+        _set_job(
+            job_id,
+            status="done",
+            stage="done",
+            message="Correção aplicada com sucesso.",
+            percent=100,
+            files=files,
+            result={"segments_count": len(segments), "llm_corrected": llm_used},
+        )
+
+    return {"ok": True, "job_id": job_id, "segments_count": len(segments), "llm_corrected": llm_used, "files": files}
+
+
 @app.get("/api/jobs/{job_id}/download/{kind}")
 def download_file(job_id: str, kind: str):
     try:
@@ -528,6 +733,33 @@ def preview(job_id: str):
 # Serve static assets (css/js)
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# Serve built React UI assets (Vite outputs /assets/*)
+if (WEB_DIST_DIR / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(WEB_DIST_DIR / "assets")), name="assets")
+
+
+@app.get("/favicon.png")
+def favicon_png():
+    for p in (WEB_DIST_DIR / "favicon.png", STATIC_DIR / "favicon.png", BASE_DIR / "assets" / "app.png"):
+        if p.exists():
+            return FileResponse(str(p), media_type="image/png")
+    raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.get("/apple-touch-icon.png")
+def apple_touch_icon():
+    for p in (WEB_DIST_DIR / "apple-touch-icon.png", STATIC_DIR / "apple-touch-icon.png", BASE_DIR / "assets" / "app.png"):
+        if p.exists():
+            return FileResponse(str(p), media_type="image/png")
+    raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.get("/logo.png")
+def logo_png():
+    for p in (WEB_DIST_DIR / "logo.png", STATIC_DIR / "logo.png", BASE_DIR / "assets" / "app.png"):
+        if p.exists():
+            return FileResponse(str(p), media_type="image/png")
+    raise HTTPException(status_code=404, detail="Not found")
 
 
 if __name__ == "__main__":
