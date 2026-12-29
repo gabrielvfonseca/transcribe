@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Transcribe</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="page-bg">
+      <div class="orb orb-a"></div>
+      <div class="orb orb-b"></div>
+    </div>
+
+    <main class="shell">
+      <header class="hero">
+        <p class="eyebrow">Local</p>
+        <h1>Transcribe</h1>
+        <p class="hero-sub">
+          Envie o vídeo do podcast, aguarde um momento e descarregue as legendas prontas para o
+          After Effects. Tudo acontece aqui no seu computador.
+        </p>
+      </header>
+
+      <section class="layout">
+        <div class="card card-main">
+          <div class="card-header">
+            <div class="step-badge">1</div>
+            <div>
+              <h2>Escolha o vídeo</h2>
+              <p class="muted">Pode ser MP4, MOV, MKV, AVI... qualquer formato.</p>
+            </div>
+          </div>
+
+          <div
+            id="dropzone"
+            class="dropzone"
+            tabindex="0"
+            role="button"
+            aria-label="Selecionar vídeo"
+          >
+            <input
+              id="fileInput"
+              type="file"
+              accept="video/*,audio/*,.mkv,.mp4,.mov,.avi,.webm,.m4v,.mp3,.wav,.m4a"
+              hidden
+            />
+            <div class="drop-icon" aria-hidden="true">
+              <svg width="44" height="44" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M12 16V4m0 0 4 4m-4-4-4 4"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M4 20h16"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </div>
+            <div class="drop-text">
+              <p class="drop-title">
+                <span class="linkish">Clique para escolher</span> ou arraste o vídeo aqui
+              </p>
+              <p class="drop-hint" id="dropHint">Nenhum ficheiro selecionado</p>
+            </div>
+          </div>
+
+          <div id="fileCard" class="file-card hidden">
+            <div class="file-card-left">
+              <div class="file-icon" aria-hidden="true">🎬</div>
+              <div class="file-meta">
+                <p class="file-name" id="fileName"></p>
+                <p class="file-size muted" id="fileSize"></p>
+              </div>
+            </div>
+            <button id="removeFileBtn" class="btn-ghost" type="button" title="Remover arquivo">
+              Trocar
+            </button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="simple-note">
+            <div class="simple-note-icon" aria-hidden="true">🇵🇹</div>
+            <div>
+              <p class="simple-note-title">Português de Portugal</p>
+              <p class="simple-note-text">
+                A transcrição é feita sempre em português de Portugal (padrão), pronta para o seu
+                podcast.
+              </p>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button id="startBtn" class="btn-primary" type="button" disabled>
+              <span class="btn-icon" aria-hidden="true">✨</span>
+              Criar legendas
+            </button>
+            <p class="actions-note muted" id="actionNote">Selecione um vídeo para começar.</p>
+          </div>
+        </div>
+
+        <div class="card card-side">
+          <div class="card-header compact">
+            <div>
+              <h2>O que você vai receber</h2>
+              <p class="muted">Arquivos prontos para usar.</p>
+            </div>
+          </div>
+
+          <ul class="feature-list">
+            <li class="feature">
+              <div class="feature-icon ae">AE</div>
+              <div>
+                <p class="feature-title">Arquivo para After Effects</p>
+                <p class="feature-desc">
+                  Um <code>.jsx</code> que cria a composição com as legendas já editáveis.
+                </p>
+              </div>
+            </li>
+            <li class="feature">
+              <div class="feature-icon srt">SRT</div>
+              <div>
+                <p class="feature-title">Legenda .srt</p>
+                <p class="feature-desc">Compatível com a maioria dos editores de vídeo.</p>
+              </div>
+            </li>
+            <li class="feature">
+              <div class="feature-icon txt">TXT</div>
+              <div>
+                <p class="feature-title">Texto completo</p>
+                <p class="feature-desc">A transcrição inteira, fácil de revisar.</p>
+              </div>
+            </li>
+          </ul>
+
+          <div class="tip-box">
+            <p class="tip-title">Dica para o After Effects</p>
+            <p class="tip-text">
+              Depois de descarregar o ficheiro <strong>.jsx</strong>, abra o After Effects e vá a
+              <strong>File &gt; Scripts &gt; Run Script File...</strong> e escolha o ficheiro.
+            </p>
+          </div>
+
+          <div class="status-pill" id="healthPill">
+            <span class="dot"></span>
+            <span id="healthText">Verificando o sistema...</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="progressSection" class="card card-progress hidden" aria-live="polite">
+        <div class="progress-top">
+          <div>
+            <p class="eyebrow">Andamento</p>
+            <h2 id="progressTitle">Preparando...</h2>
+            <p class="muted" id="progressMessage">Aguarde um momento.</p>
+          </div>
+          <div class="percent-badge" id="percentBadge">0%</div>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+        </div>
+        <div class="progress-meta">
+          <span id="progressDetail">Iniciando</span>
+          <span id="progressModel"></span>
+        </div>
+      </section>
+
+      <section id="resultSection" class="card card-result hidden">
+        <div class="result-header">
+          <div>
+            <p class="eyebrow success">Pronto!</p>
+            <h2>Suas legendas estão prontas</h2>
+            <p class="muted" id="resultSummary"></p>
+          </div>
+          <button id="newJobBtn" class="btn-ghost" type="button">Fazer outro vídeo</button>
+        </div>
+
+        <div class="download-grid">
+          <a id="downloadJsx" class="download-card primary" href="#" download>
+            <div class="download-icon">AE</div>
+            <div class="download-body">
+              <p class="download-title">Descarregar para After Effects</p>
+              <p class="download-desc">Ficheiro .jsx com legendas editáveis</p>
+            </div>
+            <div class="download-arrow" aria-hidden="true">↓</div>
+          </a>
+
+          <a id="downloadSrt" class="download-card" href="#" download>
+            <div class="download-icon">SRT</div>
+            <div class="download-body">
+              <p class="download-title">Descarregar legenda .srt</p>
+              <p class="download-desc">Para outros editores</p>
+            </div>
+            <div class="download-arrow" aria-hidden="true">↓</div>
+          </a>
+
+          <a id="downloadTxt" class="download-card" href="#" download>
+            <div class="download-icon">TXT</div>
+            <div class="download-body">
+              <p class="download-title">Descarregar texto completo</p>
+              <p class="download-desc">Transcrição simples</p>
+            </div>
+            <div class="download-arrow" aria-hidden="true">↓</div>
+          </a>
+
+          <a id="downloadVtt" class="download-card" href="#" download>
+            <div class="download-icon">VTT</div>
+            <div class="download-body">
+              <p class="download-title">Descarregar .vtt</p>
+              <p class="download-desc">Para web/player</p>
+            </div>
+            <div class="download-arrow" aria-hidden="true">↓</div>
+          </a>
+        </div>
+
+        <div class="preview-block">
+          <div class="preview-header">
+            <h3>Prévia das legendas</h3>
+            <div class="preview-tabs">
+              <button class="tab active" data-tab="srt" type="button">SRT</button>
+              <button class="tab" data-tab="txt" type="button">Texto</button>
+            </div>
+          </div>
+          <pre id="previewBox" class="preview-box">Carregando prévia...</pre>
+        </div>
+      </section>
+
+      <section id="errorSection" class="card card-error hidden" aria-live="polite">
+        <div class="error-inner">
+          <div class="error-icon">!</div>
+          <div>
+            <h2>Ops, algo deu errado</h2>
+            <p id="errorMessage" class="muted"></p>
+            <button id="retryBtn" class="btn-secondary" type="button">Tentar de novo</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p>Funciona localmente neste computador. Nenhum vídeo é enviado para a internet.</p>
+      </footer>
+    </main>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
