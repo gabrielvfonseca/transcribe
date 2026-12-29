@@ -238,6 +238,87 @@ def _edits2(word: str) -> set[str]:
     return {e2 for e1 in _edits1(word) for e2 in _edits1(e1)}
 
 
+def _corpus_score(text: str, mem: dict) -> float:
+    """Higher = more familiar to learned corpus. Used to detect garbled segments."""
+    words = _tokenize_words(text)
+    if not words:
+        return 0.0
+    wf = mem.get("word_freq") or {}
+    known = 0
+    for w in words:
+        if len(w) <= 2 or wf.get(w, 0) > 0 or w in (mem.get("vocabulary") or {}):
+            known += 1
+    return known / max(1, len(words))
+
+
+def repair_segments(segments: list[dict], mem: dict) -> list[dict]:
+    """Automatic repair pass: merge fragments, drop garble, fix repetitions using local memory."""
+    if not segments:
+        return []
+    out: list[dict] = []
+    for seg in segments:
+        s = dict(seg)
+        t = (s.get("text") or "").strip()
+        if not t:
+            continue
+        # collapse immediate word/phrase repetitions
+        t = re.sub(r'\b(.{6,}?)(?:\s*[,.]?\s+\1\b)+', r'\1', t, flags=re.IGNORECASE)
+        t = re.sub(r'\b(\w+(?:\s+\w+){1,4})\s*,?\s+\1\b', r'\1', t, flags=re.IGNORECASE)
+        # remove dangling trailing fragments
+        t = re.sub(r'\b(mas a|para também molhar a|então lá está)\.$', '.', t, flags=re.IGNORECASE).strip()
+        t = re.sub(r'\s{2,}', ' ', t).strip()
+        if not t or t == '.':
+            continue
+        s['text'] = t
+        # merge very short fragment into previous if it looks like continuation
+        words = _tokenize_words(t)
+        if out and (len(words) <= 3 or (len(t) < 22 and _corpus_score(t, mem) < 0.6)):
+            prev = out[-1]
+            prev_t = (prev.get('text') or '').rstrip()
+            if not re.search(r'[?]$', t):
+                prev['text'] = (prev_t.rstrip('.!?') + ', ' + t[0].lower() + t[1:]).strip()
+                prev['end'] = max(float(prev.get('end', 0)), float(s.get('end', 0)))
+                out[-1] = prev
+                continue
+        # drop very low-confidence garbled short segments
+        if len(words) >= 4 and _corpus_score(t, mem) < 0.45 and len(words) <= 6:
+            continue
+        out.append(s)
+
+    # second pass: merge adjacent near-duplicates/continuations
+    merged: list[dict] = []
+    for s in out:
+        if not merged:
+            merged.append(s)
+            continue
+        prev = merged[-1]
+        pt = (prev.get('text') or '').strip()
+        ct = (s.get('text') or '').strip()
+        if ct.lower().rstrip('.!?') in pt.lower():
+            continue
+        if pt.lower().rstrip('.!?') in ct.lower() and len(ct) > len(pt):
+            prev.update({'text': ct, 'end': max(float(prev.get('end', 0)), float(s.get('end', 0)))})
+            merged[-1] = prev
+            continue
+        pw, cw = set(_tokenize_words(pt)), set(_tokenize_words(ct))
+        if pw and cw and len(pw & cw) / len(pw | cw) > 0.80:
+            if len(ct) > len(pt):
+                prev.update({'text': ct, 'end': max(float(prev.get('end', 0)), float(s.get('end', 0)))})
+                merged[-1] = prev
+            continue
+        merged.append(s)
+
+    # reindex
+    for i, s in enumerate(merged, start=1):
+        s['index'] = i
+        t = s.get('text', '').strip()
+        if t and t[-1] not in '.!?':
+            t += '.'
+        t = t[:1].upper() + t[1:] if t else t
+        s['text'] = t
+    return merged
+
+
 def embedded_correct_text(text: str, mem: dict, min_freq: int = 2) -> str:
     """
     Embedded CPU corrector (no external endpoint).

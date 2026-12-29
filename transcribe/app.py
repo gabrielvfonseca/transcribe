@@ -39,6 +39,7 @@ from transcribe.memory_store import (
     audit_segments,
     build_corpus_stats,
     embedded_correct_text,
+    repair_segments,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -283,6 +284,8 @@ def _run_job_multi(
         # Embedded CPU corrector (no external endpoint): learns from corpus in memory
         build_corpus_stats(mem, segments)
         segments = [{**s, "text": embedded_correct_text(s.get("text", ""), mem)} for s in segments]
+        segments = post_process_segments(segments, language=language, corrections=merged_corrections or None, vocabulary=merged_vocab or None)
+        segments = repair_segments(segments, mem)
         segments = post_process_segments(segments, language=language, corrections=merged_corrections or None, vocabulary=merged_vocab or None)
         audit = audit_segments(segments, vocabulary=merged_vocab)
         learn_corrections_from_diff(mem, before_learn, segments, context=safe_base)
@@ -673,6 +676,8 @@ async def correct_job(
     segments = post_process_segments(segments, language=result_data.get("language") or "pt", corrections=merged_corrections or None, vocabulary=merged_vocab or None)
     build_corpus_stats(mem, segments)
     segments = [{**s, "text": embedded_correct_text(s.get("text",""), mem)} for s in segments]
+    segments = post_process_segments(segments, language=result_data.get("language") or "pt", corrections=merged_corrections or None, vocabulary=merged_vocab or None)
+    segments = repair_segments(segments, mem)
     segments = post_process_segments(segments, language=result_data.get("language") or "pt", corrections=merged_corrections or None, vocabulary=merged_vocab or None)
     audit = audit_segments(segments, vocabulary=merged_vocab)
     learn_corrections_from_diff(mem, before_learn, segments, context=json_path.stem)

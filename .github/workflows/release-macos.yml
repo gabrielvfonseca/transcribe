@@ -11,8 +11,8 @@ permissions:
 
 jobs:
   package-macos:
-    name: Package macOS app
-    runs-on: macos-latest
+    name: Package macOS app (x86_64)
+    runs-on: macos-13
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,9 +22,20 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Build check
         run: |
-          python -m compileall app.py transcribe.py
+          python -m compileall transcribe
+
+      - name: Build web UI
+        run: |
+          cd web
+          npm ci
+          npm run build
 
       - name: Prepare package
         run: |
@@ -34,17 +45,22 @@ jobs:
           cp -R Transcribe.app "$PKG_DIR/"
           cp -R scripts "$PKG_DIR/"
           cp -R static "$PKG_DIR/"
-          cp app.py transcribe.py requirements.txt README.md LICENSE.md "$PKG_DIR/"
+          cp -R transcribe "$PKG_DIR/"
+          mkdir -p "$PKG_DIR/web"
+          cp -R web/dist "$PKG_DIR/web/dist"
+          cp -R assets "$PKG_DIR/"
+          cp requirements.txt README.md LICENSE.md "$PKG_DIR/"
+          mkdir -p "$PKG_DIR/memory"
           chmod +x "$PKG_DIR/Transcribe.app/Contents/MacOS/launcher"
           chmod +x "$PKG_DIR/scripts/transcribe.command" "$PKG_DIR/scripts/run.sh"
           cd dist
-          zip -r ../Transcribe-macOS.zip Transcribe
+          zip -r ../Transcribe-macOS-x86_64.zip Transcribe
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Transcribe-macOS
-          path: Transcribe-macOS.zip
+          name: Transcribe-macOS-x86_64
+          path: Transcribe-macOS-x86_64.zip
 
   release:
     name: Publish GitHub release
@@ -58,7 +74,7 @@ jobs:
       - name: Download artifact
         uses: actions/download-artifact@v4
         with:
-          name: Transcribe-macOS
+          name: Transcribe-macOS-x86_64
           path: dist
 
       - name: Create release
@@ -66,6 +82,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            dist/Transcribe-macOS.zip \
+            dist/Transcribe-macOS-x86_64.zip \
             --title "Transcribe ${GITHUB_REF_NAME}" \
             --generate-notes
