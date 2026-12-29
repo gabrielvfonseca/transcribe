@@ -784,7 +784,7 @@ def transcribe_multi_pass(
             progress_callback(
                 {
                     "stage": "loading_model",
-                    "message": f"Carregando modelo '{model_size}' ({mi + 1}/{total_models})...",
+                    "message": f"Loading model '{model_size}' ({mi + 1}/{total_models})...",
                     "percent": base_pct,
                 }
             )
@@ -804,7 +804,7 @@ def transcribe_multi_pass(
             progress_callback(
                 {
                     "stage": "transcribing",
-                    "message": f"Transcrevendo com '{model_size}' ({mi + 1}/{total_models})...",
+                    "message": f"Transcribing with '{model_size}' ({mi + 1}/{total_models})...",
                     "percent": base_pct,
                 }
             )
@@ -854,7 +854,7 @@ def transcribe_multi_pass(
                 progress_callback(
                     {
                         "stage": "transcribing",
-                        "message": f"Transcrevendo com '{model_size}'... {len(pass_segments)} trechos",
+                        "message": f"Transcribing with '{model_size}'... {len(pass_segments)} segments",
                         "percent": min(89, pct),
                         "model": model_size,
                         "segments_done": len(pass_segments),
@@ -867,7 +867,7 @@ def transcribe_multi_pass(
             progress_callback(
                 {
                     "stage": "pass_done",
-                    "message": f"Modelo '{model_size}' concluído: {len(pass_segments)} trechos",
+                    "message": f"Model '{model_size}' done: {len(pass_segments)} segments",
                     "percent": int(((mi + 1) / total_models) * 90),
                 }
             )
@@ -877,7 +877,7 @@ def transcribe_multi_pass(
         progress_callback(
             {
                 "stage": "merging",
-                "message": "Combinando resultados por consenso entre modelos...",
+                "message": "Merging results across models...",
                 "percent": 90,
             }
         )
@@ -889,7 +889,7 @@ def transcribe_multi_pass(
         progress_callback(
             {
                 "stage": "post_processing",
-                "message": "Aplicando pós-processamento e correções...",
+                "message": "Applying corrections...",
                 "percent": 95,
             }
         )
@@ -901,7 +901,7 @@ def transcribe_multi_pass(
             progress_callback(
                 {
                     "stage": "llm_correcting",
-                    "message": "Aplicando correção por LLM (contexto)...",
+                    "message": "Applying LLM correction...",
                     "percent": 97,
                 }
             )
@@ -917,7 +917,7 @@ def transcribe_multi_pass(
 
     if progress_callback:
         progress_callback(
-            {"stage": "done", "message": "Transcrição multi-passe concluída.", "percent": 100}
+            {"stage": "done", "message": "Multi-pass transcription complete.", "percent": 100}
         )
 
     detected_language = language

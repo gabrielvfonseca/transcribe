@@ -27,6 +27,19 @@ from transcribe import (
     transcribe_media,
     transcribe_multi_pass,
 )
+from memory_store import (
+    load_memory,
+    save_memory,
+    memory_vocabulary,
+    memory_corrections,
+    learn_vocabulary,
+    learn_corrections_from_diff,
+    record_run,
+    apply_learned_corrections,
+    audit_segments,
+    build_corpus_stats,
+    embedded_correct_text,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -84,7 +97,7 @@ def index() -> HTMLResponse:
         return HTMLResponse(dist_index.read_text(encoding="utf-8"))
     index_path = STATIC_DIR / "index.html"
     if not index_path.exists():
-        return HTMLResponse("<h1>App não encontrado (static/index.html).</h1>", status_code=500)
+        return HTMLResponse("<h1>App not found.</h1>", status_code=500)
     return HTMLResponse(index_path.read_text(encoding="utf-8"))
 
 
@@ -132,7 +145,7 @@ def _run_job(
         _set_job(job_id, **payload)
 
     try:
-        _set_job(job_id, status="running", stage="extracting", message="Preparando o áudio do vídeo...", percent=0)
+        _set_job(job_id, status="running", stage="extracting", message="Preparing audio...", percent=0)
         extract_audio(source_path, audio_path)
 
         result = transcribe_media(
@@ -175,7 +188,7 @@ def _run_job(
             job_id,
             status="done",
             stage="done",
-            message="Pronto! Legendas geradas com sucesso.",
+            message="Done. Subtitles generated.",
             percent=100,
             result={
                 "language": result.get("language"),
@@ -233,11 +246,18 @@ def _run_job_multi(
         _set_job(job_id, **payload)
 
     try:
-        _set_job(job_id, status="running", stage="extracting", message="Preparando o áudio do vídeo...", percent=0)
+        _set_job(job_id, status="running", stage="extracting", message="Preparing audio...", percent=0)
         extract_audio(source_path, audio_path)
 
         base_name = Path(source_path).stem or "legendas"
         safe_base = _safe_name(base_name)
+
+        # Load persistent memory (learned vocabulary/corrections from previous runs)
+        mem = load_memory()
+        merged_vocab = {**memory_vocabulary(mem), **(vocabulary or {})}
+        merged_corrections = {**memory_corrections(mem), **(corrections or {})}
+        if merged_vocab:
+            learn_vocabulary(mem, merged_vocab)
 
         result = transcribe_multi_pass(
             audio_path,
@@ -246,8 +266,8 @@ def _run_job_multi(
             beam_size=beam_size,
             vad_filter=vad_filter,
             word_timestamps=word_timestamps,
-            corrections=corrections,
-            vocabulary=vocabulary,
+            corrections=merged_corrections or None,
+            vocabulary=merged_vocab or None,
             llm_correct=llm_correct,
             llm_model=llm_model,
             llm_context=llm_context,
@@ -255,6 +275,27 @@ def _run_job_multi(
         )
 
         segments = result.get("segments", [])
+
+        # Apply learned corrections from memory, then embedded correction, then audit
+        before_learn = [dict(s) for s in segments]
+        segments = [{**s, "text": apply_learned_corrections(s.get("text", ""), mem)} for s in segments]
+        segments = post_process_segments(segments, language=language, corrections=merged_corrections or None, vocabulary=merged_vocab or None)
+        # Embedded CPU corrector (no external endpoint): learns from corpus in memory
+        build_corpus_stats(mem, segments)
+        segments = [{**s, "text": embedded_correct_text(s.get("text", ""), mem)} for s in segments]
+        segments = post_process_segments(segments, language=language, corrections=merged_corrections or None, vocabulary=merged_vocab or None)
+        audit = audit_segments(segments, vocabulary=merged_vocab)
+        learn_corrections_from_diff(mem, before_learn, segments, context=safe_base)
+        build_corpus_stats(mem, segments)  # update corpus with corrected text
+        record_run(mem, {
+            "source": safe_base,
+            "model_sizes": model_sizes,
+            "segments": len(segments),
+            "issue_count": audit.get("summary", {}).get("issue_count", 0),
+        })
+        save_memory(mem)
+        result["segments"] = segments
+        result["audit"] = audit["summary"]
         if not post_process:
             # Rebuild without post-processing: use raw merged segments is not stored;
             # post_process_segments was applied inside transcribe_multi_pass, so honouring
@@ -286,7 +327,7 @@ def _run_job_multi(
             job_id,
             status="done",
             stage="done",
-            message="Pronto! Legendas geradas com sucesso (multi-passe).",
+            message="Done. Subtitles generated (multi-pass).",
             percent=100,
             result={
                 "language": result.get("language"),
@@ -338,7 +379,7 @@ async def create_job_multi(
     llm_context: str = Form(""),
 ):
     if not file.filename:
-        raise HTTPException(status_code=400, detail="Nenhum arquivo enviado.")
+        raise HTTPException(status_code=400, detail="No file uploaded.")
 
     allowed_models = {"tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"}
     requested = [m.strip() for m in model_sizes.split(",") if m.strip()]
@@ -388,7 +429,7 @@ async def create_job_multi(
                     break
                 out.write(chunk)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Falha ao salvar upload: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to save upload: {e}")
     finally:
         await file.close()
 
@@ -396,7 +437,7 @@ async def create_job_multi(
         job_id,
         status="queued",
         stage="queued",
-        message="Arquivo recebido. Iniciando multi-passe...",
+        message="File received. Starting multi-pass...",
         percent=0,
         filename=safe_filename,
         model_sizes=model_sizes,
@@ -436,7 +477,7 @@ async def create_job(
     vad_filter: bool = Form(True),
 ):
     if not file.filename:
-        raise HTTPException(status_code=400, detail="Nenhum arquivo enviado.")
+        raise HTTPException(status_code=400, detail="No file uploaded.")
 
     # Fixed configuration: standard Portuguese (Portugal) for simplicity/reliability.
     allowed_models = {"tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"}
@@ -463,7 +504,7 @@ async def create_job(
                     break
                 out.write(chunk)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Falha ao salvar upload: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to save upload: {e}")
     finally:
         await file.close()
 
@@ -499,7 +540,7 @@ def get_job(job_id: str):
     try:
         return _get_job(job_id)
     except KeyError:
-        raise HTTPException(status_code=404, detail="Job não encontrado.")
+        raise HTTPException(status_code=404, detail="Job not found.")
 
 
 @app.get("/api/jobs/{job_id}/events")
@@ -510,7 +551,7 @@ async def job_events(job_id: str):
     try:
         _get_job(job_id)
     except KeyError:
-        raise HTTPException(status_code=404, detail="Job não encontrado.")
+        raise HTTPException(status_code=404, detail="Job not found.")
 
     async def event_gen():
         last_payload = None
@@ -542,7 +583,7 @@ async def correct_job(
     """Re-apply deterministic corrections (+ optional LLM pass) to an existing job without re-transcribing."""
     job_dir = JOBS_DIR / job_id
     if not job_dir.exists():
-        raise HTTPException(status_code=404, detail="Job não encontrado.")
+        raise HTTPException(status_code=404, detail="Job not found.")
 
     # Load existing result JSON (prefer the transcript json file on disk)
     result_data = None
@@ -561,16 +602,16 @@ async def correct_job(
         if jsons:
             json_name = jsons[0].name
     if not json_name:
-        raise HTTPException(status_code=404, detail="Resultado JSON não encontrado para este job.")
+        raise HTTPException(status_code=404, detail="JSON result not found for this job.")
 
     json_path = job_dir / json_name
     if not json_path.exists():
-        raise HTTPException(status_code=404, detail="Arquivo JSON não encontrado no disco.")
+        raise HTTPException(status_code=404, detail="JSON file not found on disk.")
 
     result_data = json.loads(json_path.read_text(encoding="utf-8"))
     segments = result_data.get("segments") or []
     if not segments:
-        raise HTTPException(status_code=400, detail="Job não tem segmentos para corrigir.")
+        raise HTTPException(status_code=400, detail="Job has no segments to correct.")
 
     # Parse vocabulary / corrections
     vocab_map: dict[str, str] = {}
@@ -594,13 +635,21 @@ async def correct_job(
         except Exception:
             corrections_map = {}
 
+    # Merge with persistent memory
+    mem = load_memory()
+    merged_vocab = {**memory_vocabulary(mem), **(vocab_map or {})}
+    merged_corrections = {**memory_corrections(mem), **(corrections_map or {})}
+    if merged_vocab:
+        learn_vocabulary(mem, merged_vocab)
+
     # Apply corrections
     segments = post_process_segments(
         segments,
         language=result_data.get("language") or "pt",
-        corrections=corrections_map or None,
-        vocabulary=vocab_map or None,
+        corrections=merged_corrections or None,
+        vocabulary=merged_vocab or None,
     )
+    before_learn = [dict(s) for s in segments]
 
     llm_used = False
     if llm_correct:
@@ -619,9 +668,22 @@ async def correct_job(
         )
         llm_used = True
 
+    # Apply learned memory corrections + embedded correction + audit + learn
+    segments = [{**s, "text": apply_learned_corrections(s.get("text",""), mem)} for s in segments]
+    segments = post_process_segments(segments, language=result_data.get("language") or "pt", corrections=merged_corrections or None, vocabulary=merged_vocab or None)
+    build_corpus_stats(mem, segments)
+    segments = [{**s, "text": embedded_correct_text(s.get("text",""), mem)} for s in segments]
+    segments = post_process_segments(segments, language=result_data.get("language") or "pt", corrections=merged_corrections or None, vocabulary=merged_vocab or None)
+    audit = audit_segments(segments, vocabulary=merged_vocab)
+    learn_corrections_from_diff(mem, before_learn, segments, context=json_path.stem)
+    build_corpus_stats(mem, segments)
+    record_run(mem, {"source": json_path.stem, "segments": len(segments), "issue_count": audit.get("summary",{}).get("issue_count",0), "correct_endpoint": True})
+    save_memory(mem)
+
     result_data["segments"] = segments
     result_data["llm_corrected"] = llm_used
     result_data["corrected"] = True
+    result_data["audit"] = audit["summary"]
 
     # Re-write outputs
     base_name = json_path.stem
@@ -654,7 +716,7 @@ async def correct_job(
             job_id,
             status="done",
             stage="done",
-            message="Correção aplicada com sucesso.",
+            message="Correction applied.",
             percent=100,
             files=files,
             result={
@@ -668,7 +730,7 @@ async def correct_job(
             job_id,
             status="done",
             stage="done",
-            message="Correção aplicada com sucesso.",
+            message="Correction applied.",
             percent=100,
             files=files,
             result={"segments_count": len(segments), "llm_corrected": llm_used},
@@ -682,19 +744,19 @@ def download_file(job_id: str, kind: str):
     try:
         job = _get_job(job_id)
     except KeyError:
-        raise HTTPException(status_code=404, detail="Job não encontrado.")
+        raise HTTPException(status_code=404, detail="Job not found.")
 
     if job.get("status") != "done":
-        raise HTTPException(status_code=400, detail="A transcrição ainda não terminou.")
+        raise HTTPException(status_code=400, detail="Transcription is not finished yet.")
 
     files = job.get("files") or {}
     filename = files.get(kind)
     if not filename:
-        raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
+        raise HTTPException(status_code=404, detail="File not found.")
 
     path = JOBS_DIR / job_id / filename
     if not path.exists():
-        raise HTTPException(status_code=404, detail="Arquivo não encontrado no disco.")
+        raise HTTPException(status_code=404, detail="File not found on disk.")
 
     media_types = {
         "srt": "application/x-subrip",
@@ -716,9 +778,9 @@ def preview(job_id: str):
     try:
         job = _get_job(job_id)
     except KeyError:
-        raise HTTPException(status_code=404, detail="Job não encontrado.")
+        raise HTTPException(status_code=404, detail="Job not found.")
     if job.get("status") != "done":
-        raise HTTPException(status_code=400, detail="A transcrição ainda não terminou.")
+        raise HTTPException(status_code=400, detail="Transcription is not finished yet.")
     files = job.get("files") or {}
     out = {}
     for kind in ("srt", "txt"):
