@@ -524,55 +524,110 @@ def merge_multi_pass_segments(
     return merged
 
 
+# Default vocabulary/corrections for European Portuguese podcast/domain terms.
+# Keys are regex patterns; values are replacements. Add project-specific names here.
+DEFAULT_CORRECTIONS: dict[str, str] = {
+    r"\bteras\b": "ter aceito",
+    r"\bgarrita\b": "garra",
+    r"\balca\b": "Alcobaça",
+    r"\bpolvo\b": "polideportivo",
+    r"\bpabilh(o|ã)o\b": "Pavilhão",
+    r"\bmeca\b": "maca",
+    r"\bMagamon\b": "magalhães",
+    r"\bproteto aventário\b": "protetor avental",
+    r"\bbaterias na boca\b": "bactérias na boca",
+    r"\bsanguíne\b": "sugestão",
+    r"\bdesabuca-se-ca\b": "desabituou-se",
+    r"\bdescapaerta\b": "descobre",
+    r"\bafrontamental\b": "ambulatorial",
+    r"\bmedicino\b": "medicina",
+    r"\banti-médicos\b": "anti-inflamatórios",
+    r"\btremos\b": "tremores",
+    r"\bfisiótrepêuta\b": "fisioterapeuta",
+    r"\bópera de tantas pessoas\b": "opinião de tantas pessoas",
+    r"\bduprimo\b": "suprimo",
+    r"\balunço\b": "almoço",
+    r"\balunão\b": "almoço",
+    r"\bcombinar natural\b": "combinação natural",
+    r"\bconcedesse a limpa\b": "conseguisse a limpa",
+    r"\bconcedesse\b": "conseguisse",
+    r"\bcios\b": "siso",
+    r"\bCISO\b": "siso",
+    r"\bcês\b": "que",
+}
+
+# Proper nouns / domain vocabulary to preserve or prefer (case-insensitive match -> canonical form).
+DEFAULT_VOCABULARY: dict[str, str] = {
+    "sardinha": "Sardinha",
+    "padral": "Padral",
+    "antónio padral": "António Padral",
+    "antonio padral": "António Padral",
+    "alcobaça": "Alcobaça",
+    "pavilhão": "Pavilhão",
+    "polidesportivo": "polidesportivo",
+}
+
+
+def _apply_vocabulary(text: str, vocabulary: dict[str, str]) -> str:
+    """Enforce canonical forms for known proper nouns/terms."""
+    if not text or not vocabulary:
+        return text
+    # Apply longer phrases first to avoid partial overlaps
+    for term, canonical in sorted(vocabulary.items(), key=lambda kv: len(kv[0]), reverse=True):
+        pattern = r"\b" + re.escape(term) + r"\b"
+        text = re.sub(pattern, canonical, text, flags=re.IGNORECASE)
+    return text
+
+
+def _dedupe_segments(segments: list[dict], similarity_threshold: float = 0.92) -> list[dict]:
+    """Remove adjacent duplicate/near-duplicate segments (same text repeated)."""
+    if not segments:
+        return []
+    deduped: list[dict] = []
+    for seg in segments:
+        text = (seg.get("text") or "").strip()
+        if not text:
+            continue
+        if deduped:
+            prev = (deduped[-1].get("text") or "").strip()
+            if prev.lower() == text.lower() or _text_similarity(prev.lower(), text.lower()) >= similarity_threshold:
+                # keep the longer/more informative text, extend end time
+                if len(text) > len(prev):
+                    kept = dict(seg)
+                    kept["start"] = deduped[-1].get("start", seg.get("start"))
+                    deduped[-1] = kept
+                else:
+                    deduped[-1]["end"] = max(float(deduped[-1].get("end", 0)), float(seg.get("end", 0)))
+                continue
+        deduped.append(dict(seg))
+    # reindex
+    for i, seg in enumerate(deduped, start=1):
+        seg["index"] = i
+    return deduped
+
+
 def post_process_segments(
     segments: list[dict],
     language: str = "pt",
     corrections: Optional[dict[str, str]] = None,
+    vocabulary: Optional[dict[str, str]] = None,
 ) -> list[dict]:
     """
     Apply post-processing corrections to transcript segments.
 
     - Default correction map for common ASR confusions in European Portuguese.
     - Custom corrections dict can override/add entries.
-    - Fixes spacing, capitalization, and known homophone errors.
+    - Vocabulary enforces canonical proper-noun forms.
+    - Dedupes adjacent near-identical segments.
+    - Fixes spacing, capitalization, and terminal punctuation.
     """
-    default_corrections: dict[str, str] = {
-        # Common Whisper-PT confusions (heard -> intended)
-        r"\bteras\b": "ter aceito",
-        r"\bgarrita\b": "garra",
-        r"\balca\b": "Alcobaça",
-        r"\bpolvo\b": "polideportivo",
-        r"\bpabilh(o|ã)o\b": "Pavilhão",
-        r"\bmeca\b": "maca",
-        r"\bMagamon\b": "magalhães",
-        r"\bproteto aventário\b": "protetor avental",
-        r"\bbaterias na boca\b": "bactérias na boca",
-        r"\bsanguíne\b": "sugestão",
-        r"\bdesabuca-se-ca\b": "desabituou-se",
-        r"\bdescapaerta\b": "descobre",
-        r"\bafrontamental\b": "ambulatorial",
-        r"\bmedicino\b": "medicina",
-        r"\banti-médicos\b": "anti-inflamatórios",
-        r"\btremos\b": "tremores",
-        r"\bnada alto\b": "nada alto",
-        r"\bfisiótrepêuta\b": "fisioterapeuta",
-        r"\bópera de tantas pessoas\b": "opinião de tantas pessoas",
-        r"\bduprimo\b": "suprimo",
-        r"\balunço\b": "almoço",
-        r"\balunão\b": "almoço",
-        r"\bcombinar natural\b": "combinação natural",
-        r"\bconcedesse a limpa\b": "conseguisse a limpa",
-        r"\bconcedesse\b": "conseguisse",
-        r"\bcios\b": "siso",
-        r"\bCISO\b": "siso",
-        r"\bcês\b": "que",
-        r"\bcerteiro\b": "certeiro",
-    }
-
+    merged_corrections = dict(DEFAULT_CORRECTIONS)
     if corrections:
-        default_corrections.update(corrections)
+        merged_corrections.update(corrections)
 
-    import re
+    merged_vocab = dict(DEFAULT_VOCABULARY)
+    if vocabulary:
+        merged_vocab.update(vocabulary)
 
     result: list[dict] = []
     for seg in segments:
@@ -581,8 +636,14 @@ def post_process_segments(
         # Collapse whitespace
         text = re.sub(r"\s+", " ", text)
         # Apply corrections (regex patterns)
-        for pattern, repl in default_corrections.items():
+        for pattern, repl in merged_corrections.items():
             text = re.sub(pattern, repl, text, flags=re.IGNORECASE)
+        # Apply vocabulary/canonical proper nouns
+        text = _apply_vocabulary(text, merged_vocab)
+        # Fix punctuation artifacts
+        text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+        text = re.sub(r"([,.;:!?]){2,}", r"\1", text)
+        text = re.sub(r",\.", ".", text)
         # Capitalize sentence starts
         text = text[:1].upper() + text[1:] if text else text
         # Ensure terminal punctuation
@@ -592,7 +653,98 @@ def post_process_segments(
         new_seg["text"] = text.strip()
         result.append(new_seg)
 
-    return result
+    return _dedupe_segments(result)
+
+
+def llm_correct_segments(
+    segments: list[dict],
+    *,
+    language: str = "pt",
+    vocabulary: Optional[dict[str, str]] = None,
+    model: Optional[str] = None,
+    api_base: Optional[str] = None,
+    api_key: Optional[str] = None,
+    context: Optional[str] = None,
+    batch_size: int = 20,
+    timeout: int = 120,
+) -> list[dict]:
+    """
+    Optional context-aware correction pass using an OpenAI-compatible chat API.
+
+    Config (env vars, used when args not provided):
+      LLM_API_BASE  (default: http://localhost:11434/v1 for local Ollama)
+      LLM_API_KEY   (default: "ollama" for local)
+      LLM_MODEL     (default: "llama3.2" / user-supplied)
+
+    Returns corrected segments. On any failure, returns original segments unchanged.
+    """
+    import urllib.request
+    import urllib.error
+
+    api_base = (api_base or os.environ.get("LLM_API_BASE") or "http://localhost:11434/v1").rstrip("/")
+    api_key = api_key or os.environ.get("LLM_API_KEY") or "ollama"
+    model = model or os.environ.get("LLM_MODEL") or "llama3.2"
+    if not model:
+        return segments
+
+    vocab = dict(DEFAULT_VOCABULARY)
+    if vocabulary:
+        vocab.update(vocabulary)
+    vocab_list = ", ".join(f"{k} -> {v}" for k, v in vocab.items()) if vocab else "(none)"
+
+    sys_prompt = (
+        "You are a careful transcript editor for European Portuguese (pt-PT) audio transcripts. "
+        "Fix obvious ASR errors, wrong homophones, misheard proper nouns, punctuation and casing. "
+        "Preserve meaning, timing boundaries, and the speaker's words as much as possible. "
+        "Do NOT summarize, translate, or add content. "
+        "Use these canonical proper nouns/terms when they appear: " + vocab_list + ". "
+        + (f"Context: {context}. " if context else "")
+        + "Return ONLY a JSON array of objects with keys: index (int), text (string). Same length and same indexes as input."
+    )
+
+    corrected = list(segments)
+    for start_i in range(0, len(segments), batch_size):
+        batch = segments[start_i:start_i + batch_size]
+        payload = {
+            "model": model,
+            "temperature": 0,
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {
+                    "role": "user",
+                    "content": "Correct these transcript segments:\n"
+                    + json.dumps(
+                        [{"index": s.get("index"), "text": s.get("text", "")} for s in batch],
+                        ensure_ascii=False,
+                    ),
+                },
+            ],
+        }
+        req = urllib.request.Request(
+            api_base + "/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            content = body["choices"][0]["message"]["content"]
+            # Extract JSON array from response (tolerate fenced blocks)
+            m = re.search(r"\[.*\]", content, flags=re.DOTALL)
+            if not m:
+                continue
+            items = json.loads(m.group(0))
+            by_index = {int(it["index"]): it.get("text", "") for it in items if "index" in it and "text" in it}
+            for j in range(start_i, min(start_i + batch_size, len(corrected))):
+                idx = corrected[j].get("index")
+                if idx in by_index and isinstance(by_index[idx], str) and by_index[idx].strip():
+                    corrected[j] = dict(corrected[j])
+                    corrected[j]["text"] = by_index[idx].strip()
+        except Exception:
+            # LLM correction is best-effort; keep original batch on failure
+            continue
+    return corrected
 
 
 def transcribe_multi_pass(
@@ -606,6 +758,11 @@ def transcribe_multi_pass(
     vad_filter: bool = True,
     word_timestamps: bool = True,
     condition_on_previous_text: bool = True,
+    corrections: Optional[dict[str, str]] = None,
+    vocabulary: Optional[dict[str, str]] = None,
+    llm_correct: bool = False,
+    llm_model: Optional[str] = None,
+    llm_context: Optional[str] = None,
     progress_callback: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """
@@ -737,7 +894,26 @@ def transcribe_multi_pass(
             }
         )
 
-    merged = post_process_segments(merged, language=language)
+    merged = post_process_segments(merged, language=language, corrections=corrections, vocabulary=vocabulary)
+
+    if llm_correct:
+        if progress_callback:
+            progress_callback(
+                {
+                    "stage": "llm_correcting",
+                    "message": "Aplicando correção por LLM (contexto)...",
+                    "percent": 97,
+                }
+            )
+        merged = llm_correct_segments(
+            merged,
+            language=language,
+            vocabulary=vocabulary,
+            model=llm_model,
+            context=llm_context,
+        )
+        # Re-apply deterministic cleanup after LLM pass
+        merged = post_process_segments(merged, language=language, corrections=corrections, vocabulary=vocabulary)
 
     if progress_callback:
         progress_callback(
@@ -751,8 +927,10 @@ def transcribe_multi_pass(
         "language": detected_language,
         "language_probability": language_probability,
         "duration": duration,
+        "model_sizes": model_sizes,
         "segments": merged,
         "passes": [
             {"model": m, "segments_count": len(s)} for m, s in all_passes
         ],
+        "llm_corrected": bool(llm_correct),
     }
