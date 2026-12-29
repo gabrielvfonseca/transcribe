@@ -1,0 +1,14 @@
+{
+  "name": "transcribe",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint static",
+    "format": "oxfmt static"
+  },
+  "devDependencies": {
+    "oxlint": "latest",
+    "oxfmt": "latest"
+  }
+}

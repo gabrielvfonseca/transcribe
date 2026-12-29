@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Projeto local: app de legendas (PT-PT) para a mãe.
+  "instructions": [
+    "README.md"
+  ],
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "allow" }
+  ]
+}
