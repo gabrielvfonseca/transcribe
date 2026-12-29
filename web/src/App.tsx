@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Upload, FileVideo, Download, Loader2, CheckCircle2, AlertCircle } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Toaster } from '@/components/ui/sonner'
 import { cn, formatBytes, formatDuration } from '@/lib/utils'
 
 type JobStatus = 'queued' | 'running' | 'done' | 'error'
@@ -48,6 +50,13 @@ export default function App() {
   const esRef = useRef<EventSource | null>(null)
 
   useEffect(() => () => { esRef.current?.close() }, [])
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      toast('Made with <3 Gabriel')
+    }, 1200)
+    return () => clearTimeout(t)
+  }, [])
 
   function onFiles(list: FileList | null) {
     const f = list?.[0]
@@ -123,6 +132,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-background">
+      <Toaster position="bottom-center" />
       <div className="mx-auto max-w-3xl px-4 py-10 md:py-16">
         <header className="mb-10 flex items-center gap-4">
           <img src="/logo.png" alt="Transcribe" className="h-12 w-12 rounded-xl ring-1 ring-border" />
