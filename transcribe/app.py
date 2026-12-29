@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from transcribe import (
+from transcribe.engine import (
     DEFAULT_VOCABULARY,
     extract_audio,
     find_ffmpeg,
@@ -27,7 +27,7 @@ from transcribe import (
     transcribe_media,
     transcribe_multi_pass,
 )
-from memory_store import (
+from transcribe.memory_store import (
     load_memory,
     save_memory,
     memory_vocabulary,
@@ -41,7 +41,7 @@ from memory_store import (
     embedded_correct_text,
 )
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 WEB_DIST_DIR = BASE_DIR / "web" / "dist"
 JOBS_DIR = BASE_DIR / "jobs"
@@ -171,7 +171,7 @@ def _run_job(
         jsx_path = job_dir / f"{safe_base}.after-effects.jsx"
 
         # Re-hydrate segment objects for formatters
-        from transcribe import Segment
+        from transcribe.engine import Segment
 
         seg_objs = [Segment(**s) for s in segments]
 
@@ -310,7 +310,7 @@ def _run_job_multi(
         json_path = job_dir / f"{safe_base}.json"
         jsx_path = job_dir / f"{safe_base}.after-effects.jsx"
 
-        from transcribe import Segment
+        from transcribe.engine import Segment
 
         seg_objs = [Segment(**{k: s[k] for k in ("index", "start", "end", "text") if k in s}) for s in segments]
 
@@ -688,7 +688,7 @@ async def correct_job(
     # Re-write outputs
     base_name = json_path.stem
     safe_base = _safe_name(base_name)
-    from transcribe import Segment
+    from transcribe.engine import Segment
 
     seg_objs = [Segment(**{k: s[k] for k in ("index", "start", "end", "text") if k in s}) for s in segments]
     srt_path = job_dir / f"{safe_base}.srt"
@@ -827,4 +827,4 @@ def logo_png():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("app:app", host="127.0.0.1", port=8787, reload=False)
+    uvicorn.run(app, host="127.0.0.1", port=8787, reload=False)

@@ -48,4 +48,4 @@ echo ""
 # Open browser after a short delay
 ( sleep 2 && open "http://127.0.0.1:8787" ) >/dev/null 2>&1 &
 
-python app.py
+python -m transcribe.app
