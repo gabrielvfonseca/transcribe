@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+jobs/
+*.wav
+*.mp4
+*.mov
+*.mkv
+node_modules/
+
