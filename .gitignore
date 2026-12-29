@@ -8,4 +8,5 @@ jobs/
 *.mov
 *.mkv
 node_modules/
+memory/transcript_memory.json
 
