@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -e
+
+# Project location (fixed for this Mac)
+PROJECT_DIR="/Users/gabrielfonseca/Desktop/transcribe"
+CMD="$PROJECT_DIR/scripts/transcribe.command"
+
+if [ -f "$CMD" ]; then
+  open -a Terminal "$CMD"
+  exit 0
+fi
+
+# Fallback if moved: try relative to app
+APP_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+if [ -f "$APP_DIR/scripts/transcribe.command" ]; then
+  open -a Terminal "$APP_DIR/scripts/transcribe.command"
+  exit 0
+fi
+
+osascript -e 'display dialog "Não foi possível encontrar a pasta da app." buttons {"OK"} default button "OK" with title "Transcribe"'
